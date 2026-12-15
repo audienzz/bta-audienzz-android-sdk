@@ -84,8 +84,18 @@ class BtaFeedView @JvmOverloads constructor(
         val isLoadingHolderEnabled: Boolean,
         val fontStyleUrls: List<String>,
         val mockAds: Boolean,
+        val lazyLoad: Boolean,
     )
     private var lastLoadParams: LoadParams? = null
+
+    /**
+     * When non-null, a fresh [load] has been deferred because the feed is not yet within
+     * [LAZY_LOAD_MARGIN_SCREENS] screens of the viewport. The WebView content (which fires the
+     * feed's ad impressions on load) is not loaded until the user scrolls near it, so a feed far
+     * below the article doesn't burn impressions while off screen. Committed by
+     * [commitPendingLoadIfNear] from the scroll listener.
+     */
+    private var pendingLoadParams: LoadParams? = null
 
     /**
      * While > 0, a [reload] is in progress and the view height must not shrink below this
@@ -125,8 +135,10 @@ class BtaFeedView @JvmOverloads constructor(
      */
     private var suppressNextLoad = false
 
-    /** Registered on the ViewTreeObserver to detect viewport entry after scroll. */
+    /** Registered on the ViewTreeObserver to detect viewport entry after scroll — both to commit
+     *  a deferred lazy load and to fire the viewable impression. */
     private val scrollChangedListener = ViewTreeObserver.OnScrollChangedListener {
+        if (pendingLoadParams != null) commitPendingLoadIfNear()
         if (!viewableImpressionFired) checkViewabilityAndTrack()
     }
 
@@ -203,6 +215,13 @@ class BtaFeedView @JvmOverloads constructor(
      *                              a shadow root, so this makes custom fonts render. Defaults to the
      *                              standard AdConsole fonts ([DEFAULT_FONT_STYLE_URLS]); pass your
      *                              own URLs to override, or an empty list to disable.
+     * @param lazyLoad              When `true` (default), the feed's content (and therefore its ad
+     *                              auction/impressions) is only loaded once the view scrolls to
+     *                              within ~1 screen of the viewport. Because the BTA feed renders as
+     *                              a single full-height WebView, loading it while it is far below the
+     *                              article would count every ad as seen immediately; deferring the
+     *                              load until it is near the viewport avoids that. Set `false` to
+     *                              restore the old behavior and load the feed eagerly on [load].
      */
     @JvmOverloads
     fun load(
@@ -214,6 +233,7 @@ class BtaFeedView @JvmOverloads constructor(
         isLoadingHolderEnabled: Boolean = true,
         fontStyleUrls: List<String> = DEFAULT_FONT_STYLE_URLS,
         mockAds: Boolean = false,
+        lazyLoad: Boolean = true,
     ) {
         // If we're returning from BtaWebViewActivity for the same feed, skip the reload.
         // The WebView already has the content; just resume it and clear the flag.
@@ -236,7 +256,7 @@ class BtaFeedView @JvmOverloads constructor(
         }
         suppressNextLoad = false
         performLoad(
-            LoadParams(btaFeedId, pageUrl, debug, mockRecommendations, isDarkMode, isLoadingHolderEnabled, fontStyleUrls, mockAds),
+            LoadParams(btaFeedId, pageUrl, debug, mockRecommendations, isDarkMode, isLoadingHolderEnabled, fontStyleUrls, mockAds, lazyLoad),
             resetHeight = true,
         )
     }
@@ -283,6 +303,34 @@ class BtaFeedView @JvmOverloads constructor(
         debugLogging = params.debug
         viewableImpressionFired = false
         feedLoadedFired = false
+
+        // Fire page view event.
+        fireEvent(BtaEventType.PAGEVIEW, params.btaFeedId)
+
+        // Register scroll listener for viewable impression detection and lazy-load commit.
+        viewTreeObserver.removeOnScrollChangedListener(scrollChangedListener)
+        viewTreeObserver.addOnScrollChangedListener(scrollChangedListener)
+
+        // Lazy load: on a fresh load, if the feed is not yet within ~1 screen of the viewport,
+        // defer the actual WebView load (which runs the ad auction and fires impressions) until
+        // the user scrolls near it. A reload (resetHeight == false) is an in-place refresh of
+        // already-visible content, so it always loads immediately.
+        if (resetHeight && params.lazyLoad && !isWithinLoadMargin()) {
+            pendingLoadParams = params
+            reloadHeightFloorPx = 0
+            updateWebViewHeight(0)
+            // Re-check once layout settles, in case the feed is actually already on screen.
+            post { commitPendingLoadIfNear() }
+            return
+        }
+        pendingLoadParams = null
+        commitLoad(params, resetHeight)
+    }
+
+    /** Actually load the feed HTML into the WebView (runs the ad auction). Split from
+     *  [performLoad] so a lazy load can be deferred until the feed nears the viewport. */
+    private fun commitLoad(params: LoadParams, resetHeight: Boolean) {
+        pendingLoadParams = null
         // On a full load, show the loading state (reserved height + spinner) instead of
         // collapsing to 0 — unless the publisher opted out to show their own placeholder;
         // on a reload the floor (set by reload()) keeps the current height.
@@ -291,12 +339,6 @@ class BtaFeedView @JvmOverloads constructor(
             if (params.isLoadingHolderEnabled) setLoading(true) else updateWebViewHeight(0)
         }
 
-        // Fire page view event.
-        fireEvent(BtaEventType.PAGEVIEW, params.btaFeedId)
-
-        // Register scroll listener for viewable impression detection.
-        viewTreeObserver.removeOnScrollChangedListener(scrollChangedListener)
-        viewTreeObserver.addOnScrollChangedListener(scrollChangedListener)
         // Check immediately in case view is already on screen.
         post { checkViewabilityAndTrack() }
 
@@ -368,6 +410,31 @@ class BtaFeedView @JvmOverloads constructor(
         webView.loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
     }
 
+    /** Commit a deferred lazy load once the feed scrolls within [LAZY_LOAD_MARGIN_SCREENS]
+     *  screens of the viewport. No-op if nothing is pending or the view is still too far away. */
+    private fun commitPendingLoadIfNear() {
+        if (destroyed) return
+        val params = pendingLoadParams ?: return
+        if (isWithinLoadMargin()) commitLoad(params, resetHeight = true)
+    }
+
+    /**
+     * Whether the feed is within [LAZY_LOAD_MARGIN_SCREENS] screens of the visible viewport.
+     * Used to decide when a lazy load is close enough to commit. Works even while the view is
+     * collapsed to 0 height (before the feed loads): the view's position in the window is
+     * compared against the screen bounds expanded by one screen-height on each side.
+     */
+    private fun isWithinLoadMargin(): Boolean {
+        if (!isAttachedToWindow) return false
+        val location = IntArray(2)
+        getLocationInWindow(location)
+        val viewTop = location[1]
+        val viewBottom = viewTop + height
+        val screenH = resources.displayMetrics.heightPixels
+        val margin = (screenH * LAZY_LOAD_MARGIN_SCREENS).toInt()
+        return viewTop <= screenH + margin && viewBottom >= -margin
+    }
+
     /** Call from `Activity.onResume()` or `Fragment.onResume()`. */
     fun onResume() = webView.onResume()
 
@@ -379,6 +446,7 @@ class BtaFeedView @JvmOverloads constructor(
         // Block any pending delayed callbacks (e.g. the reload-floor release) from touching
         // the WebView after it's destroyed — that is undefined behavior and crashes some OEMs.
         destroyed = true
+        pendingLoadParams = null
         removeCallbacks(consentPushRunnable)
         consentPrefs?.unregisterOnSharedPreferenceChangeListener(prefsListener)
         if (viewTreeObserver.isAlive) {
@@ -909,6 +977,13 @@ class BtaFeedView @JvmOverloads constructor(
 
         /** Reserved height (dp) shown with a spinner during the initial load. */
         private const val LOADING_HEIGHT_DP = 120f
+
+        /**
+         * How close (in multiples of the screen height) the feed must be to the viewport before a
+         * lazy load is committed. 1.0 ⇒ the feed loads once it is within one screen of the visible
+         * area, so content is ready by the time the user scrolls it into view.
+         */
+        private const val LAZY_LOAD_MARGIN_SCREENS = 1.0f
 
         /** Max time the loading spinner shows before collapsing if no content arrives. */
         private const val LOADING_TIMEOUT_MS = 10_000L

@@ -59,6 +59,10 @@ import org.audienzz.bta.sdk.model.ArticleClickPayload
  *                            document level so custom fonts render inside the feed's Shadow DOM
  *                            (needed on Android). Defaults to the standard AdConsole fonts; pass
  *                            your own to override, or an empty list to disable.
+ * @param lazyLoad            When `true` (default), the feed's content (and its ad auction) only
+ *                            loads once it scrolls to within ~1 screen of the viewport, so a feed
+ *                            far below the article doesn't count ad impressions while off screen.
+ *                            Set `false` to load the feed eagerly on first composition.
  * @param onArticleClick      Called when the user taps an article. Return `true` to handle
  *                            navigation yourself; return `false` (default) to let the SDK
  *                            open the URL in a fullscreen WebView.
@@ -79,6 +83,7 @@ fun BtaFeed(
     reloadToken: Any? = null,
     isLoadingHolderEnabled: Boolean = true,
     fontStyleUrls: List<String> = BtaFeedView.DEFAULT_FONT_STYLE_URLS,
+    lazyLoad: Boolean = true,
     onArticleClick: ((ArticleClickPayload) -> Boolean)? = null,
     onAdClick: ((AdClickPayload) -> Boolean)? = null,
     onFeedLoaded: (() -> Unit)? = null,
@@ -98,6 +103,7 @@ fun BtaFeed(
     val currentIsDarkMode by rememberUpdatedState(isDarkMode)
     val currentIsLoadingHolderEnabled by rememberUpdatedState(isLoadingHolderEnabled)
     val currentFontStyleUrls by rememberUpdatedState(fontStyleUrls)
+    val currentLazyLoad by rememberUpdatedState(lazyLoad)
     val currentOnArticleClick by rememberUpdatedState(onArticleClick)
     val currentOnAdClick by rememberUpdatedState(onAdClick)
     val currentOnFeedLoaded by rememberUpdatedState(onFeedLoaded)
@@ -159,6 +165,7 @@ fun BtaFeed(
                         isLoadingHolderEnabled = currentIsLoadingHolderEnabled,
                         fontStyleUrls = currentFontStyleUrls,
                         mockAds = currentMockAds,
+                        lazyLoad = currentLazyLoad,
                     )
                 }
                 Lifecycle.Event.ON_PAUSE -> view.onPause()

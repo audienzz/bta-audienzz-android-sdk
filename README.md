@@ -277,12 +277,35 @@ In Compose, pass `fontStyleUrls = listOf(...)` (or `emptyList()`) to `BtaFeed`.
 
 ---
 
+## Lazy loading
+
+The BTA feed renders as a single WebView sized to its full content height. If it loaded while
+still far below the article, every ad in it would count as an impression immediately — even
+though the reader has not scrolled to it. To prevent that, the feed's content (and therefore its
+ad auction) **loads only once the view scrolls to within ~1 screen of the viewport**, so content
+is ready by the time it comes into view. This is on by default.
+
+To restore the old behaviour and load the feed eagerly on `load()`, pass `lazyLoad = false`:
+
+```kotlin
+btaFeedView.load(
+    btaFeedId = "your-bta-feed-id",
+    pageUrl = "https://your-site.com/the-article",
+    lazyLoad = false,
+)
+```
+
+In Compose, pass `lazyLoad = false` to `BtaFeed`. `reload()` always refreshes immediately,
+regardless of this setting.
+
+---
+
 ## BtaFeedView API reference
 
 | Method | Description |
 |--------|-------------|
 | `setListener(listener)` | Set or replace the event listener |
-| `load(btaFeedId, pageUrl, debug, mockRecommendations, isDarkMode, isLoadingHolderEnabled, fontStyleUrls)` | Load the feed. Call from `onResume()` |
+| `load(btaFeedId, pageUrl, debug, mockRecommendations, isDarkMode, isLoadingHolderEnabled, fontStyleUrls, mockAds, lazyLoad)` | Load the feed. Call from `onResume()` |
 | `reload()` | Refresh content in place without collapsing the height. Replays the last `load()` params |
 | `onResume()` | Resume the WebView. Call from `Activity.onResume()` |
 | `onPause()` | Pause the WebView. Call from `Activity.onPause()` |
@@ -303,6 +326,7 @@ In Compose, pass `fontStyleUrls = listOf(...)` (or `emptyList()`) to `BtaFeed`.
 | `reloadToken` | `Any?` | `null` | Change to a new value to refresh content in place without collapsing the height |
 | `isLoadingHolderEnabled` | `Boolean` | `true` | Show the SDK's loading spinner (reserved height) on initial load; `false` to use your own placeholder |
 | `fontStyleUrls` | `List<String>` | standard AdConsole fonts | Font stylesheet URLs injected at the document level so custom fonts render inside the feed (needed on Android); pass `emptyList()` to disable |
+| `lazyLoad` | `Boolean` | `true` | Load the feed (and run its ad auction) only once it scrolls to within ~1 screen of the viewport, so off-screen ads aren't counted as seen; `false` loads eagerly |
 | `onArticleClick` | `(ArticleClickPayload) -> Boolean` | `null` | `null` behaves as returning `false` |
 | `onAdClick` | `(AdClickPayload) -> Boolean` | `null` | `null` behaves as returning `false` |
 | `onFeedLoaded` | `() -> Unit` | `null` | Called when the feed initialises |
